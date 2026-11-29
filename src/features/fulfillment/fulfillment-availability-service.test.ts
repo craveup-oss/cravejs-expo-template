@@ -127,6 +127,78 @@ test('queries delivery only when the merchant location supports it', async () =>
   assert.equal(result.kind === 'ready' ? result.data.deliveryAvailable : true, false);
 });
 
+type ReadinessAnswer = Awaited<
+  ReturnType<FulfillmentAvailabilityClient['locations']['getOrderingReadiness']>
+>;
+
+function deliverySupportedClient(notReady: Record<string, unknown>) {
+  return client({
+    async getBySlug() {
+      return {
+        ...fixture.merchant,
+        locations: [
+          {
+            ...fixture.merchant.locations[0]!,
+            methodsStatus: {
+              ...fixture.merchant.locations[0]!.methodsStatus,
+              delivery: true,
+            },
+          },
+        ],
+      };
+    },
+    async getOrderingReadiness(_locationId, method = 'takeout') {
+      if (method !== 'delivery') {
+        return {
+          fulfillmentMethod: method,
+          orderDate: '2099-01-01',
+          orderTime: 'ASAP',
+          pickupType: 'ASAP',
+          ready: true,
+        };
+      }
+      // The pinned SDK still types the not-ready answer with `reason`; these are wire shapes.
+      return { fulfillmentMethod: method, ready: false, ...notReady } as unknown as ReadinessAnswer;
+    },
+  });
+}
+
+test('accepts not-ready readiness with unavailability, reason, or no text', async () => {
+  for (const notReady of [
+    { unavailability: { code: 'OUTSIDE_HOURS', message: 'Delivery is not available at this time' } },
+    { unavailability: { code: 'NOT_ENABLED', message: 'Delivery is not enabled', details: {} } },
+    { reason: 'not available' },
+    {},
+  ]) {
+    const result = await createFulfillmentAvailabilityService(
+      deliverySupportedClient(notReady),
+      fixture.scope.merchantSlug,
+    ).load(fixture.scope.locationId);
+    assert.equal(result.kind, 'ready', JSON.stringify(notReady));
+    assert.equal(result.kind === 'ready' ? result.data.pickupAvailable : false, true);
+    assert.equal(result.kind === 'ready' ? result.data.deliveryAvailable : true, false);
+  }
+});
+
+test('fails closed when not-ready readiness text is present but unsafe', async () => {
+  for (const notReady of [
+    { unavailability: { code: 'OUTSIDE_HOURS', message: '' } },
+    { unavailability: { code: 'OUTSIDE_HOURS', message: 'Closed\nnow' } },
+    { unavailability: { code: 'OUTSIDE_HOURS', message: 42 } },
+    { reason: 'x'.repeat(501) },
+  ]) {
+    const result = await createFulfillmentAvailabilityService(
+      deliverySupportedClient(notReady),
+      fixture.scope.merchantSlug,
+    ).load(fixture.scope.locationId);
+    assert.equal(result.kind, 'failed', JSON.stringify(notReady));
+    assert.equal(
+      result.kind === 'failed' ? result.failure.code : undefined,
+      'INVALID_STOREFRONT_RESPONSE',
+    );
+  }
+});
+
 test('preserves server-provided ASAP and exposes unlabeled regular responses safely', async () => {
   const asap = await createFulfillmentAvailabilityService(
     client({
