@@ -100,6 +100,18 @@ function isOrderTimesResponse(value: unknown): value is OrderTimesResponse {
   return true;
 }
 
+/**
+ * A not-ready answer carries its text in `unavailability.message` (current API) or `reason`
+ * (earlier API). Either, or neither, is accepted so the app keeps loading across that API
+ * release; a not-ready answer only ever turns ordering off. Present text must be non-empty.
+ */
+function isOptionalUnavailableMessage(value: Record<string, unknown>): boolean {
+  const message = isObject(value.unavailability)
+    ? value.unavailability.message
+    : value.reason;
+  return message === undefined || isNonemptyString(message);
+}
+
 function isReadinessResponse(
   value: unknown,
   fulfillmentMethod: FulfilmentMethod,
@@ -112,7 +124,7 @@ function isReadinessResponse(
     return false;
   }
 
-  if (!value.ready) return isNonemptyString(value.reason);
+  if (!value.ready) return isOptionalUnavailableMessage(value);
 
   return (
     (value.pickupType === 'ASAP' || value.pickupType === 'LATER') &&
